@@ -24,16 +24,16 @@ export const isExplicitYes = (text: string) =>
   /^(yes|yes please|yes confirm|confirm|confirm order|place order|yes place (the |my )?order|i confirm|i confirm (the )?(additional |high.value )?order|haan)[.!\s]*$/i.test(
     text.trim(),
   );
-export function pendingPreview(uid: string) {
-  const r = db
+export async function pendingPreview(uid: string) {
+  const r = (await db
     .prepare("SELECT * FROM chat_pending WHERE user_id=?")
-    .get(uid) as any;
+    .get(uid)) as any;
   if (!r) return null;
-  const c = db
+  const c = (await db
     .prepare("SELECT expires,used FROM confirmations WHERE id=? AND user_id=?")
-    .get(r.confirmation_id, uid) as any;
+    .get(r.confirmation_id, uid)) as any;
   if (!c || c.used || c.expires <= Date.now()) {
-    db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
+    await db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
     return null;
   }
   return { ...JSON.parse(r.preview), confirmation_stage: r.stage };
@@ -41,7 +41,11 @@ export function pendingPreview(uid: string) {
 export async function chat(
   uid: string,
   message: string,
-  options: { token?: string; emit?: EventSink; signal?: AbortSignal } = {},
+  options: {
+    token?: string;
+    emit?: EventSink;
+    signal?: AbortSignal;
+  } = {},
 ) {
   if (active.has(uid)) fail("Please wait for your current Genie reply.", 409);
   active.add(uid);
@@ -126,22 +130,22 @@ export async function chat(
       throw e;
     }
   };
-  const rememberPreview = (value: any) => {
+  const rememberPreview = async (value: any) => {
     preview = value;
-    db.prepare(
-      "INSERT INTO chat_pending VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET confirmation_id=excluded.confirmation_id,stage=excluded.stage,preview=excluded.preview",
-    ).run(uid, value.confirmation_id, "FIRST", JSON.stringify(value));
+    await db
+      .prepare(
+        "INSERT INTO chat_pending VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET confirmation_id=excluded.confirmation_id,stage=excluded.stage,preview=excluded.preview",
+      )
+      .run(uid, value.confirmation_id, "FIRST", JSON.stringify(value));
     emit({ type: "preview", preview: value });
   };
   const previewText = (p: any) =>
     `Order preview:\n${p.items.map((d: any) => `${d.quantity} × ${d.name} — ₹${d.price * d.quantity}`).join("\n")}\nTotal: ₹${p.total}. Delivery: ${p.eta_minutes ? `approximately ${p.eta_minutes} minutes` : "address required"}.\n${p.allergen_notice}\n${p.address_required ? "Please add your delivery address in preferences before confirming." : "Reply “yes” to confirm this exact order."}${p.requires_additional_confirmation ? " This is above ₹2,000 and will require a second explicit confirmation." : ""}`;
-  const finish = (text: string, streamed = false) => {
+  const finish = async (text: string, streamed = false) => {
     if (!streamed) emit({ type: "text_delta", text });
-    db.prepare("INSERT INTO messages(user_id,role,text) VALUES(?,?,?)").run(
-      uid,
-      "assistant",
-      text,
-    );
+    await db
+      .prepare("INSERT INTO messages(user_id,role,text) VALUES(?,?,?)")
+      .run(uid, "assistant", text);
     const inputRate = Number(process.env.GEMINI_INPUT_USD_PER_MILLION || 0.3),
       outputRate = Number(process.env.GEMINI_OUTPUT_USD_PER_MILLION || 2.5);
     const metrics = {
@@ -159,42 +163,37 @@ export async function chat(
       },
     };
     const result = { id: turnId, text, actions, preview, order, metrics };
-    db.prepare("INSERT INTO chat_turns VALUES(?,?,?,?)").run(
-      turnId,
-      uid,
-      Date.now(),
-      JSON.stringify(result),
-    );
+    await db
+      .prepare("INSERT INTO chat_turns VALUES(?,?,?,?)")
+      .run(turnId, uid, Date.now(), JSON.stringify(result));
     emit({ type: "done", ...result });
     return result;
   };
   try {
-    client = await commerceClient(options.token || issueToken(uid));
-    const pending = pendingPreview(uid);
-    db.prepare("INSERT INTO messages(user_id,role,text) VALUES(?,?,?)").run(
-      uid,
-      "user",
-      message,
-    );
+    client = await commerceClient(options.token || (await issueToken(uid)));
+    const pending = await pendingPreview(uid);
+    await db
+      .prepare("INSERT INTO messages(user_id,role,text) VALUES(?,?,?)")
+      .run(uid, "user", message);
     if (isExplicitYes(message)) {
       if (!pending)
-        return finish(
+        return await finish(
           "There is no valid order preview to confirm. Ask me to review your cart first.",
         );
       if (pending.address_required)
-        return finish(
+        return await finish(
           "Please add your delivery address in preferences, then ask for a fresh preview before confirming.",
         );
       if (
         pending.requires_additional_confirmation &&
         pending.confirmation_stage === "FIRST"
       ) {
-        db.prepare(
-          "UPDATE chat_pending SET stage='ADDITIONAL' WHERE user_id=?",
-        ).run(uid);
+        await db
+          .prepare("UPDATE chat_pending SET stage='ADDITIONAL' WHERE user_id=?")
+          .run(uid);
         preview = { ...pending, confirmation_stage: "ADDITIONAL" };
         emit({ type: "preview", preview });
-        return finish(
+        return await finish(
           `Your total is ₹${pending.total}, above ₹2,000. Please reply “yes” once more to additionally confirm this high-value order.`,
         );
       }
@@ -207,7 +206,7 @@ export async function chat(
       });
       emit({ type: "order", order });
       await call("view_cart");
-      return finish(
+      return await finish(
         `Order ${order.order_id} is PLACED. Total ₹${order.total}; estimated delivery ${order.eta_minutes} minutes. You can track it in My orders.`,
       );
     }
@@ -216,12 +215,12 @@ export async function chat(
         message.trim(),
       )
     ) {
-      db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
-      return finish(
+      await db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
+      return await finish(
         "I have discarded the chat confirmation. Your cart is unchanged.",
       );
     }
-    db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
+    await db.prepare("DELETE FROM chat_pending WHERE user_id=?").run(uid);
     let current = await call("view_cart");
     // A single-item quantity reference is unambiguous; never interpret it as an increment.
     const count = message
@@ -231,7 +230,9 @@ export async function chat(
       );
     if (count) {
       if (current.items.length !== 1)
-        return finish("Which dish would you like to change the quantity of?");
+        return await finish(
+          "Which dish would you like to change the quantity of?",
+        );
       const words: Record<string, number> = {
         one: 1,
         two: 2,
@@ -246,19 +247,19 @@ export async function chat(
           quantity: words[count[1].toLowerCase()] || Number(count[1]),
         });
       } catch (e: any) {
-        return finish(
+        return await finish(
           `${e.message}\nWould you like to adjust your cart or budget in preferences?`,
         );
       }
-      rememberPreview(await call("preview_order"));
-      return finish(previewText(preview));
+      await rememberPreview(await call("preview_order"));
+      return await finish(previewText(preview));
     }
     if (
       /^(something nice|something|anything|food|order food|i.?m hungry)[.!\s]*$/i.test(
         message.trim(),
       )
     )
-      return finish("What cuisine or dish are you in the mood for?");
+      return await finish("What cuisine or dish are you in the mood for?");
     if (!process.env.GEMINI_API_KEY)
       fail(
         "Genie needs a server-side GEMINI_API_KEY. Manual ordering still works.",
@@ -286,12 +287,13 @@ export async function chat(
         "Persist only explicit user preferences. Add allergies or tighten dietary restrictions/budget; never remove allergies or relax restrictions. A user must raise budget in settings. Do this before food searches if the user gives new dietary constraints.",
       parametersJsonSchema: preferenceSchema,
     });
-    const history = db
-      .prepare(
-        "SELECT role,text FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 20",
-      )
-      .all(uid)
-      .reverse() as any[];
+    const history = (
+      await db
+        .prepare(
+          "SELECT role,text FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 20",
+        )
+        .all(uid)
+    ).reverse() as any[];
     const targetText = /\b(swap|replace)\b/i.test(message)
       ? message
           .split(/\b(?:for|with)\b/i)
@@ -314,7 +316,7 @@ export async function chat(
         matchesRestaurant(r.name, message),
       );
       if (!exact)
-        return finish(
+        return await finish(
           `I could not find an open, eligible restaurant named ${requestedRestaurant} in ${current.profile.city}. Which restaurant would you like instead?`,
         );
       requiredRestaurant = exact.id;
@@ -402,13 +404,14 @@ export async function chat(
       usage.thinking_tokens += meta?.thoughtsTokenCount || 0;
       const calls = parts.filter((p) => p.functionCall);
       if (!calls.length) {
-        if (mutated && !preview) rememberPreview(await call("preview_order"));
+        if (mutated && !preview)
+          await rememberPreview(await call("preview_order"));
         if (preview) {
           const summary = previewText(preview);
           emit({ type: "text_delta", text: `\n\n${summary}` });
           text += `\n\n${summary}`;
         }
-        return finish(
+        return await finish(
           text || "Please tell me what you would like to eat.",
           true,
         );
@@ -420,7 +423,7 @@ export async function chat(
         let result: any;
         try {
           if (fc.name === "update_preferences") {
-            result = updatePreferences(uid, fc.args);
+            result = await updatePreferences(uid, fc.args);
             actions.push({
               id: randomUUID(),
               tool: "update_preferences",
@@ -442,7 +445,7 @@ export async function chat(
               mutated = true;
               preview = null;
             }
-            if (fc.name === "preview_order") rememberPreview(result);
+            if (fc.name === "preview_order") await rememberPreview(result);
           }
         } catch (e: any) {
           result = { error: e.message };
@@ -456,10 +459,10 @@ export async function chat(
         });
       }
       contents.push({ role: "user", parts: responses });
-      if (preview) return finish(previewText(preview));
+      if (preview) return await finish(previewText(preview));
     }
-    if (mutated && !preview) rememberPreview(await call("preview_order"));
-    return finish(
+    if (mutated && !preview) await rememberPreview(await call("preview_order"));
+    return await finish(
       preview
         ? previewText(preview)
         : "I reached the tool limit. Please narrow down your request.",

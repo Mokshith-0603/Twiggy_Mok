@@ -1,0 +1,42 @@
+# Free web hosting. Persistent data is stored in a separate free Neon database.
+# Do not add a paid disk or upgrade the compute plan.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: node
+    repo: https://github.com/Mokshith-0603/Twiggy_Mok
+    branch: main
+    region: singapore
+    plan: free
+    numInstances: 1
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node scripts/start-production.mjs
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "10000"
+      - key: MCP_PORT
+        value: "3002"
+      - key: DATABASE_URL
+        sync: false
+      - key: REQUIRE_DATABASE_URL
+        value: "true"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_REQUEST_INTERVAL_MS
+        value: "4500"
+      - key: GEMINI_INPUT_USD_PER_MILLION
+        value: "0.30"
+      - key: GEMINI_OUTPUT_USD_PER_MILLION
+        value: "2.50"

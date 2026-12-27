@@ -12,10 +12,13 @@ import { descriptions } from "./contracts.js";
 import { rateLimit } from "express-rate-limit";
 export function startMcp() {
   const app = express();
+  app.get("/health", (_req, res) =>
+    res.json({ ok: true, transport: "streamable-http", tools: 8 }),
+  );
   app.use(express.json({ limit: "64kb" }));
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     try {
-      res.locals.uid = authenticate(
+      res.locals.uid = await authenticate(
         (req.headers.authorization || "").replace(/^Bearer /i, ""),
       );
       next();
@@ -46,7 +49,7 @@ export function startMcp() {
           async (args: any) => {
             try {
               const result = outputSchemas[name].parse(
-                execute(uid, name, args),
+                await execute(uid, name, args),
               );
               return {
                 structuredContent: result,

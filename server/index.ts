@@ -22,8 +22,9 @@ import {
   tickOrders,
 } from "./core.js";
 import { chat, pendingPreview } from "./ai.js";
-
+import { proxyMcp } from "./mcp-proxy.js";
 const app = express();
+app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS || 0));
 app.use(
   helmet({
     contentSecurityPolicy: {
@@ -35,20 +36,40 @@ app.use(
     },
   }),
 );
-app.use(cors({ origin: process.env.APP_ORIGIN || "http://localhost:5173" }));
-app.use(express.json({ limit: "64kb" }));
-app.use("/api", rateLimit({ windowMs: 60000, limit: 150 }));
-app.get("/api/health", (_req, res) =>
-  res.json({
-    ok: true,
-    gemini_configured: !!process.env.GEMINI_API_KEY,
-    restaurants: (db.prepare("SELECT count(*) n FROM restaurants").get() as any)
-      .n,
-    dishes: (db.prepare("SELECT count(*) n FROM dishes").get() as any).n,
+app.use(
+  cors({
+    origin:
+      process.env.APP_ORIGIN ||
+      process.env.RENDER_EXTERNAL_URL ||
+      "http://localhost:5173",
   }),
 );
-app.post("/api/eval/token", (req, res) =>
-  res.json({ token: createUser(profileSchema.parse(req.body)).token }),
+app.all("/mcp", proxyMcp);
+app.use(express.json({ limit: "64kb" }));
+app.use("/api", rateLimit({ windowMs: 60000, limit: 150 }));
+app.get("/api/health", async (_req, res) => {
+  let mcpReady = false;
+  try {
+    mcpReady = (
+      await fetch(`http://127.0.0.1:${process.env.MCP_PORT || 3002}/health`, {
+        signal: AbortSignal.timeout(1500),
+      })
+    ).ok;
+  } catch {}
+  res.status(mcpReady ? 200 : 503).json({
+    ok: mcpReady,
+    database: db.postgres ? "postgresql" : "sqlite",
+    mcp_ready: mcpReady,
+    gemini_configured: !!process.env.GEMINI_API_KEY,
+    restaurants: (
+      (await db.prepare("SELECT count(*) n FROM restaurants").get()) as any
+    ).n,
+    dishes: ((await db.prepare("SELECT count(*) n FROM dishes").get()) as any)
+      .n,
+  });
+});
+app.post("/api/eval/token", async (req, res) =>
+  res.json({ token: (await createUser(profileSchema.parse(req.body))).token }),
 );
 const authSchema = z.object({
   email: z
@@ -66,23 +87,23 @@ app.post(
     const a = authSchema.parse(req.body);
     if (req.params.mode === "signup") {
       const hash = await bcrypt.hash(a.password, 12);
-      if (db.prepare("SELECT id FROM users WHERE email=?").get(a.email))
+      if (await db.prepare("SELECT id FROM users WHERE email=?").get(a.email))
         fail("Email is already registered", 409);
-      const u = createUser(a.profile || {}, a.email, hash);
+      const u = await createUser(a.profile || {}, a.email, hash);
       res.json({ token: u.token });
     } else if (req.params.mode === "login") {
-      const u = db
+      const u = (await db
         .prepare("SELECT * FROM users WHERE email=?")
-        .get(a.email) as any;
+        .get(a.email)) as any;
       if (!u || !(await bcrypt.compare(a.password, u.password)))
         fail("Invalid email or password", 401);
-      res.json({ token: issueToken(u.id) });
+      res.json({ token: await issueToken(u.id) });
     } else fail("Not found", 404);
   },
 );
-app.use("/api", (req, res, next) => {
+app.use("/api", async (req, res, next) => {
   try {
-    res.locals.uid = authenticate(
+    res.locals.uid = await authenticate(
       (req.headers.authorization || "").replace(/^Bearer /i, ""),
     );
     next();
@@ -90,26 +111,29 @@ app.use("/api", (req, res, next) => {
     next(e);
   }
 });
-app.get("/api/me", (_req, res) => res.json(profile(res.locals.uid)));
-app.patch("/api/me", (req, res) => {
-  const merged = { ...profile(res.locals.uid), ...req.body };
-  if (merged.budget === null) delete merged.budget;
-  if (merged.address === null) delete merged.address;
-  const p = profileSchema.parse(merged);
-  db.transaction(() => {
-    db.prepare("UPDATE users SET profile=? WHERE id=?").run(
-      JSON.stringify(p),
-      res.locals.uid,
-    );
-    invalidate(res.locals.uid);
+app.get("/api/me", async (_req, res) =>
+  res.json(await profile(res.locals.uid)),
+);
+app.patch("/api/me", async (req, res) => {
+  const p = await db.transaction(async () => {
+    await db.lockUser(res.locals.uid);
+    const merged = { ...(await profile(res.locals.uid)), ...req.body };
+    if (merged.budget === null) delete merged.budget;
+    if (merged.address === null) delete merged.address;
+    const p = profileSchema.parse(merged);
+    await db
+      .prepare("UPDATE users SET profile=? WHERE id=?")
+      .run(JSON.stringify(p), res.locals.uid);
+    await invalidate(res.locals.uid);
+    return p;
   })();
   res.json(p);
 });
-app.post("/api/logout", (req, res) => {
-  db.prepare("DELETE FROM tokens WHERE user_id=?").run(res.locals.uid);
+app.post("/api/logout", async (req, res) => {
+  await db.prepare("DELETE FROM tokens WHERE user_id=?").run(res.locals.uid);
   res.json({ ok: true });
 });
-app.post("/api/tools/:name", (req, res) => {
+app.post("/api/tools/:name", async (req, res) => {
   if (
     ![
       "search_restaurants",
@@ -123,63 +147,72 @@ app.post("/api/tools/:name", (req, res) => {
     ].includes(req.params.name)
   )
     fail("Unknown tool", 404);
-  res.json(execute(res.locals.uid, req.params.name as ToolName, req.body));
+  res.json(
+    await execute(res.locals.uid, req.params.name as ToolName, req.body),
+  );
 });
-app.patch("/api/cart/:id", (req, res) => {
+app.patch("/api/cart/:id", async (req, res) => {
   const { quantity } = z
     .object({ quantity: z.number().int().min(0).max(30) })
     .parse(req.body);
-  db.transaction(() => {
+  await db.transaction(async () => {
+    await db.lockUser(res.locals.uid);
     if (quantity === 0)
-      db.prepare("DELETE FROM carts WHERE user_id=? AND dish_id=?").run(
-        res.locals.uid,
-        req.params.id,
-      );
+      await db
+        .prepare("DELETE FROM carts WHERE user_id=? AND dish_id=?")
+        .run(res.locals.uid, req.params.id);
     else {
-      const old = db
+      const old = (await db
         .prepare("SELECT quantity FROM carts WHERE user_id=? AND dish_id=?")
-        .get(res.locals.uid, req.params.id) as any;
+        .get(res.locals.uid, req.params.id)) as any;
       if (!old) fail("Cart item not found", 404);
       if (quantity > old.quantity)
-        execute(res.locals.uid, "add_to_cart", {
+        await execute(res.locals.uid, "add_to_cart", {
           dish_id: req.params.id,
           quantity: quantity - old.quantity,
         });
       else
-        db.prepare(
-          "UPDATE carts SET quantity=? WHERE user_id=? AND dish_id=?",
-        ).run(quantity, res.locals.uid, req.params.id);
+        await db
+          .prepare("UPDATE carts SET quantity=? WHERE user_id=? AND dish_id=?")
+          .run(quantity, res.locals.uid, req.params.id);
     }
-    invalidate(res.locals.uid);
+    await invalidate(res.locals.uid);
   })();
-  res.json(cart(res.locals.uid));
+  res.json(await cart(res.locals.uid));
 });
-app.get("/api/orders", (_req, res) =>
+app.get("/api/orders", async (_req, res) =>
   res.json(
-    (
-      db
-        .prepare("SELECT id FROM orders WHERE user_id=? ORDER BY created DESC")
-        .all(res.locals.uid) as any[]
-    ).map((o) => execute(res.locals.uid, "track_order", { order_id: o.id })),
+    await Promise.all(
+      (
+        (await db
+          .prepare(
+            "SELECT id FROM orders WHERE user_id=? ORDER BY created DESC",
+          )
+          .all(res.locals.uid)) as any[]
+      ).map(
+        async (o) =>
+          await execute(res.locals.uid, "track_order", { order_id: o.id }),
+      ),
+    ),
   ),
 );
-app.get("/api/chat", (_req, res) =>
+app.get("/api/chat", async (_req, res) =>
   res.json({
-    messages: db
+    messages: await db
       .prepare(
         "SELECT role,text FROM messages WHERE user_id=? ORDER BY id LIMIT 200",
       )
       .all(res.locals.uid),
     turns: (
-      db
+      (await db
         .prepare(
           "SELECT data FROM chat_turns WHERE user_id=? ORDER BY created DESC LIMIT 20",
         )
-        .all(res.locals.uid) as any[]
+        .all(res.locals.uid)) as any[]
     )
       .reverse()
       .map((t) => JSON.parse(t.data)),
-    preview: pendingPreview(res.locals.uid),
+    preview: await pendingPreview(res.locals.uid),
   }),
 );
 app.post(
@@ -195,14 +228,12 @@ app.post(
       .parse(req.body);
     const token = (req.headers.authorization || "").replace(/^Bearer /i, "");
     if (req.headers.accept?.includes("text/event-stream")) {
-      res
-        .status(200)
-        .set({
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        });
+      res.status(200).set({
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
       res.flushHeaders();
       const controller = new AbortController();
       res.on("close", () => controller.abort());
@@ -255,9 +286,24 @@ app.use(
     }
   },
 );
-app.listen(Number(process.env.PORT || 3001), "127.0.0.1", () =>
-  console.log("Twiggy API on http://localhost:" + (process.env.PORT || 3001)),
+app.listen(
+  Number(process.env.PORT || 3001),
+  process.env.HOST || "127.0.0.1",
+  () =>
+    console.log("Twiggy API on http://localhost:" + (process.env.PORT || 3001)),
 );
-const simulator = setInterval(tickOrders, 5000);
+const simulator = setInterval(
+  () =>
+    void tickOrders().catch(() =>
+      console.error(
+        "Order simulator will retry after a database connection error.",
+      ),
+    ),
+  5000,
+);
 simulator.unref();
-tickOrders();
+void tickOrders().catch(() =>
+  console.error(
+    "Order simulator will retry after a database connection error.",
+  ),
+);

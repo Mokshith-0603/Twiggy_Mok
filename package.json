@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "concurrently \"tsx watch server/index.ts\" \"tsx watch server/mcp-entry.ts\" \"vite --host 0.0.0.0\"",
     "build": "tsc --noEmit && vite build",
-    "start": "concurrently \"tsx server/index.ts\" \"tsx server/mcp-entry.ts\"",
+    "start": "node scripts/start-production.mjs",
     "test": "tsx --test server/core.test.ts",
     "eval": "tsx scripts/eval.ts",
     "start:mcp": "tsx server/mcp-entry.ts",
@@ -23,6 +23,7 @@
     "express-rate-limit": "^8.2.1",
     "helmet": "^8.1.0",
     "lucide-react": "^0.562.0",
+    "pg": "^8.23.1",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "zod": "^4.6.7"
@@ -34,6 +35,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^22.19.3",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.2",

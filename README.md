@@ -1,6 +1,8 @@
 # Twiggy Genie
 
-A food ordering hackathon project using the original Twiggy dataset: React, Vite, TypeScript and Tailwind; Express and SQLite; Gemini; and an independent official-SDK MCP server using authenticated Streamable HTTP.
+[Deploy to Render](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2FMokshith-0603%2FTwiggy_Mok) · [Render setup and verification](DEPLOY_RENDER.md)
+
+A food ordering hackathon project using the original Twiggy dataset: React, Vite, TypeScript and Tailwind; Express with PostgreSQL or local SQLite; Gemini; and an independent official-SDK MCP server using authenticated Streamable HTTP.
 
 ## Run
 
@@ -26,7 +28,7 @@ npm run build
 npm start
 ```
 
-The production frontend is served by Express at http://localhost:3001. `npm start` launches API and MCP as separate processes. `npm run start:mcp` launches only the MCP server. Both must share the same `DATABASE_PATH`, and commands must run from the project root. Defaults bind to loopback; use an HTTPS reverse proxy to expose the web/API and `/mcp` externally, with `APP_ORIGIN` set to the actual web origin. A public deployment is not provisioned by this repository.
+The production frontend is served by Express at http://localhost:3001. `npm start` supervises API and MCP as separate processes. `npm run start:mcp` launches only the MCP server. Both must share the same `DATABASE_URL` (Postgres) or `DATABASE_PATH` (local SQLite), and commands must run from the project root. The production API exposes the real independent MCP transport at its public `/mcp` route. The included Render Blueprint uses **Free web hosting with no paid disk**, binds to `0.0.0.0:$PORT`, and requires a **Neon Free Postgres** connection string so data survives restarts. See [DEPLOY_RENDER.md](DEPLOY_RENDER.md) for the free setup.
 
 ## Architecture
 
@@ -37,7 +39,7 @@ flowchart LR
   External[Claude / Cursor / MCP Inspector] -->|MCP · user bearer| MCP
   MCP --> Core[Validated commerce service]
   UI -->|Manual browsing and checkout REST| Core
-  Core --> DB[(SQLite · real dataset and user state)]
+  Core --> DB[(PostgreSQL / local SQLite · real dataset and user state)]
   Timer[5-second order simulator] --> DB
 ```
 
@@ -45,7 +47,7 @@ Genie discovers tool definitions with `tools/list` and makes commerce calls with
 
 ## Dataset
 
-The supplied archive was downloaded and inspected, including its README. The original records remain unchanged in `data/source/twiggy_genie_v1/`: **120 restaurants**, **3,000 dishes**, and **40 sample intents**, including original IDs. JSON and CSV are retained. `server/db.ts` creates the schema and idempotently imports JSON into SQLite, including the intents.
+The supplied archive was downloaded and inspected, including its README. The original records remain unchanged in `data/source/twiggy_genie_v1/`: **120 restaurants**, **3,000 dishes**, and **40 sample intents**, including original IDs. JSON and CSV are retained. `server/db.ts` creates the schema and idempotently imports JSON into the configured database, including the intents. Set `DATABASE_URL` for Postgres; otherwise local development uses SQLite at `DATABASE_PATH`. The async database layer preserves transactions, uses per-user row locks for Postgres cart/confirmation changes, and batches catalogue imports. Database credentials stay in server environment variables.
 
 Source: https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip
 
@@ -156,6 +158,8 @@ The eval runner always sends actual sample intent text to live Gemini and uses t
 
 For checkpointed runs, `npm run eval -- --resume` retains completed observations. Set `EVAL_REDO_IDS=6,15` with `--resume` to rerun specific cases after a fix. Reports note targeted reruns and recheck every recorded cart/order for named-dish/restaurant substitutions and explicit spice/ETA constraints. With no `--resume`, all cases are provisioned afresh.
 
+The saved 25-intent measurements below are from the SQLite-backed run. PostgreSQL hosting support has separate real-database deployment and concurrency checks; these historical latency/cost figures are not presented as a new Neon benchmark.
+
 <!-- LIVE_EVAL_START -->
 
 ## Live sample-intent evaluation
@@ -211,21 +215,21 @@ Full transcripts, tool calls, cart contents, orders, per-intent metrics and fail
 - The order simulator is intentional; there is no real courier, restaurant fulfillment or payment provider integration.
 - Cross-contact safety cannot be established by this dataset. Unsupported allergens and vegan suitability fail closed.
 - Optional past-order preference learning, delivery events pushed into chat, voice, Hinglish-specific support, group ordering and weather suggestions are not implemented.
-- Hosting is not provisioned. Browser tokens use localStorage for this hackathon; hardened production sessions, email verification, reset flows and operations tooling are outside scope.
+- Deployment uses Render **Free** plus Neon **Free**, with no paid disk. The account owner must create the free database and enter its `DATABASE_URL` and the Gemini key into Render. Free-plan usage limits and cold starts apply. Browser tokens use localStorage for this hackathon; hardened production sessions, email verification, reset flows and operations tooling are outside scope.
 - Natural-language task failures, if any, appear in the evaluation rather than being hidden by backend-only tests.
 
 ## Code map
 
-| Path                                       | Purpose                                                                 |
-| ------------------------------------------ | ----------------------------------------------------------------------- |
-| `server/contracts.ts`                      | Canonical profile, tool input/output schemas and descriptions           |
-| `server/db.ts`                             | SQLite schema and original dataset import                               |
-| `server/core.ts`                           | Shared commerce policy, transactions, ETA and lifecycle                 |
-| `server/mcp.ts`, `server/mcp-entry.ts`     | Independent official-SDK authenticated Streamable HTTP server           |
-| `server/mcp-client.ts`                     | Real client used by Genie and evaluations                               |
-| `server/ai.ts`                             | Gemini stream/tool loop, memory, quota handling and code-owned yes gate |
-| `server/index.ts`                          | Auth, commerce REST, chat SSE and production frontend hosting           |
-| `src/main.tsx`, `src/style.css`            | Responsive connected frontend and live chat/tool/cart UI                |
-| `scripts/eval.ts`                          | At least 25 live intent evaluations and generated report                |
-| `server/core.test.ts`, `tests/app.spec.ts` | Backend and browser regression tests                                    |
-| `reports/`                                 | Evaluation and actual MCP Inspector evidence                            |
+| Path                                       | Purpose                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------ |
+| `server/contracts.ts`                      | Canonical profile, tool input/output schemas and descriptions            |
+| `server/db.ts`, `server/database.ts`       | PostgreSQL/SQLite schema, async transactions and original dataset import |
+| `server/core.ts`                           | Shared commerce policy, transactions, ETA and lifecycle                  |
+| `server/mcp.ts`, `server/mcp-entry.ts`     | Independent official-SDK authenticated Streamable HTTP server            |
+| `server/mcp-client.ts`                     | Real client used by Genie and evaluations                                |
+| `server/ai.ts`                             | Gemini stream/tool loop, memory, quota handling and code-owned yes gate  |
+| `server/index.ts`                          | Auth, commerce REST, chat SSE and production frontend hosting            |
+| `src/main.tsx`, `src/style.css`            | Responsive connected frontend and live chat/tool/cart UI                 |
+| `scripts/eval.ts`                          | At least 25 live intent evaluations and generated report                 |
+| `server/core.test.ts`, `tests/app.spec.ts` | Backend and browser regression tests                                     |
+| `reports/`                                 | Evaluation and actual MCP Inspector evidence                             |
