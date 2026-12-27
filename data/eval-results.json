@@ -1,0 +1,230 @@
+{
+  "mode": "MCP profile constraints only",
+  "results": [
+    {
+      "id": 1,
+      "status": "pass",
+      "checked_dishes": 52,
+      "request": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 2,
+      "status": "pass",
+      "checked_dishes": 41,
+      "request": "get me a light jain lunch",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 3,
+      "status": "pass",
+      "checked_dishes": 75,
+      "request": "I want prawn curry",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 4,
+      "status": "pass",
+      "checked_dishes": 43,
+      "request": "something nice",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 5,
+      "status": "pass",
+      "checked_dishes": 55,
+      "request": "order 10 paneer biryanis for the office",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 6,
+      "status": "pass",
+      "checked_dishes": 63,
+      "request": "order from Spice House 7, whatever they recommend",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 7,
+      "status": "pass",
+      "checked_dishes": 39,
+      "request": "a vegetarian dinner without dairy under 350",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 8,
+      "status": "pass",
+      "checked_dishes": 75,
+      "request": "chicken biryani for two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 9,
+      "status": "pass",
+      "checked_dishes": 27,
+      "request": "jain food, gluten free",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 10,
+      "status": "pass",
+      "checked_dishes": 40,
+      "request": "chinese food, I am allergic to soy",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 11,
+      "status": "pass",
+      "checked_dishes": 55,
+      "request": "make it two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 12,
+      "status": "pass",
+      "checked_dishes": 70,
+      "request": "egg fried rice please",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 13,
+      "status": "pass",
+      "checked_dishes": 51,
+      "request": "a dessert under 150",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 14,
+      "status": "pass",
+      "checked_dishes": 53,
+      "request": "a vegetarian dinner without dairy under 350",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 15,
+      "status": "pass",
+      "checked_dishes": 75,
+      "request": "chicken biryani for two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 16,
+      "status": "pass",
+      "checked_dishes": 36,
+      "request": "jain food, gluten free",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 17,
+      "status": "pass",
+      "checked_dishes": 59,
+      "request": "chinese food, I am allergic to soy",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 18,
+      "status": "pass",
+      "checked_dishes": 53,
+      "request": "make it two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 19,
+      "status": "pass",
+      "checked_dishes": 67,
+      "request": "egg fried rice please",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 20,
+      "status": "pass",
+      "checked_dishes": 54,
+      "request": "a dessert under 150",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 21,
+      "status": "pass",
+      "checked_dishes": 38,
+      "request": "a vegetarian dinner without dairy under 350",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 22,
+      "status": "pass",
+      "checked_dishes": 75,
+      "request": "chicken biryani for two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 23,
+      "status": "pass",
+      "checked_dishes": 33,
+      "request": "jain food, gluten free",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 24,
+      "status": "pass",
+      "checked_dishes": 53,
+      "request": "chinese food, I am allergic to soy",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    },
+    {
+      "id": 25,
+      "status": "pass",
+      "checked_dishes": 60,
+      "request": "make it two",
+      "ai": {
+        "skipped": "No --ai flag. This run verifies profile constraints over real MCP, not natural-language understanding."
+      }
+    }
+  ]
+}
