@@ -68,7 +68,7 @@ try {
   assert.equal(order.total, 343);
   assert.equal(
     (await call(a, "track_order", { order_id: order.order_id })).status,
-    "confirmed",
+    "PLACED",
   );
   assert.ok(
     (await raw(b, "track_order", { order_id: order.order_id })).isError,
@@ -83,7 +83,7 @@ try {
   );
   assert.equal(
     (await call(a, "cancel_order", { order_id: order.order_id })).status,
-    "cancelled",
+    "CANCELLED",
   );
   console.log(
     "PASS: all 8 real MCP tools, bearer auth, profile constraints, address/ETA, explicit consent, order persistence, single use, cancellation and user isolation.",

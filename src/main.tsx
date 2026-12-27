@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Sparkles,
@@ -26,6 +26,7 @@ function photo(i: number) {
   return `/food/meal-${i % 6}.jpg`;
 }
 function App() {
+  const conversationRef = useRef<HTMLDivElement>(null);
   const [token, setToken] = useState(
     localStorage.getItem("twiggy-token") || "",
   );
@@ -42,6 +43,10 @@ function App() {
     [orders, setOrders] = useState<any[]>([]),
     [messages, setMessages] = useState<any[]>([]);
   const [query, setQuery] = useState(""),
+    [cuisine, setCuisine] = useState(""),
+    [rating, setRating] = useState(""),
+    [maxPrice, setMaxPrice] = useState(""),
+    [maxEta, setMaxEta] = useState(""),
     [dishQuery, setDishQuery] = useState(""),
     [input, setInput] = useState(""),
     [busy, setBusy] = useState(false),
@@ -74,6 +79,10 @@ function App() {
     if (!response.ok) throw new Error(data.error || "Request failed");
     return data;
   }
+  useEffect(() => {
+    if (conversationRef.current)
+      conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
+  }, [messages, busy]);
   async function action(fn: () => Promise<any>) {
     setError("");
     try {
@@ -98,6 +107,10 @@ function App() {
     const r = await tool("search_restaurants", {
       query,
       diet: veg ? "veg" : undefined,
+      cuisine: cuisine || undefined,
+      min_rating: rating ? Number(rating) : undefined,
+      max_price: maxPrice ? Number(maxPrice) : undefined,
+      max_eta_minutes: maxEta ? Number(maxEta) : undefined,
     });
     setRestaurants(r.restaurants);
   }
@@ -106,7 +119,15 @@ function App() {
     void action(async () => {
       await refresh();
       const h = await api("/chat");
-      setMessages(h);
+      setMessages(
+        h.messages.map((m: any) => ({
+          ...m,
+          ...(m.role === "assistant"
+            ? h.turns.findLast((t: any) => t.text === m.text)
+            : {}),
+        })),
+      );
+      setPreview(h.preview);
       await discover();
     });
   }, [token]);
@@ -114,7 +135,16 @@ function App() {
     if (!token) return;
     const timer = setTimeout(() => void action(discover), 250);
     return () => clearTimeout(timer);
-  }, [query, veg, profile.city, profile.diet]);
+  }, [
+    query,
+    veg,
+    profile.city,
+    profile.diet,
+    cuisine,
+    rating,
+    maxPrice,
+    maxEta,
+  ]);
   useEffect(() => {
     if (page !== "orders" || !token) return;
     const timer = setInterval(
@@ -174,11 +204,108 @@ function App() {
   async function send(text = input) {
     if (!text.trim() || busy) return;
     setInput("");
-    setMessages((m) => [...m, { role: "user", text }]);
+    const id = crypto.randomUUID();
+    setMessages((m) => [
+      ...m,
+      { role: "user", text },
+      { id, role: "assistant", text: "", actions: [] },
+    ]);
     setBusy(true);
     await action(async () => {
-      const r = await api("/chat", { message: text });
-      setMessages((m) => [...m, { role: "assistant", text: r.text }]);
+      const update = (fn: (m: any) => any) =>
+        setMessages((messages) =>
+          messages.map((m) => (m.id === id ? fn(m) : m)),
+        );
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ message: text }),
+      });
+      if (!response.ok) {
+        const err = await response.json();
+        throw new Error(err.error || "Chat request failed");
+      }
+      if (!response.body)
+        throw new Error("Streaming is unavailable in this browser.");
+      const reader = response.body.getReader(),
+        decoder = new TextDecoder();
+      let buffer = "",
+        completed = false;
+      const receive = (event: any) => {
+        if (event.type === "status") setNotice(event.message);
+        if (event.type === "text_delta")
+          update((m) => ({ ...m, text: m.text + event.text }));
+        if (event.type === "tool_start")
+          update((m) => ({
+            ...m,
+            actions: [
+              ...m.actions,
+              {
+                id: event.id,
+                tool: event.name,
+                args: event.args,
+                running: true,
+              },
+            ],
+          }));
+        if (event.type === "tool_end")
+          update((m) => ({
+            ...m,
+            actions: m.actions.some((a: any) => a.id === event.id)
+              ? m.actions.map((a: any) =>
+                  a.id === event.id ? { ...event, running: false } : a,
+                )
+              : [...m.actions, { ...event, running: false }],
+          }));
+        if (event.type === "cart") setCart(event.cart);
+        if (event.type === "preview") setPreview(event.preview);
+        if (event.type === "order") {
+          setPreview(null);
+          setNotice(`Order ${event.order.order_id} placed`);
+        }
+        if (event.type === "error") {
+          update((m) => ({ ...m, text: m.text || event.message }));
+          throw new Error(event.message);
+        }
+        if (event.type === "done") {
+          completed = true;
+          update((m) => ({
+            ...m,
+            text: event.text,
+            actions: event.actions,
+            metrics: event.metrics,
+          }));
+          setPreview(event.preview);
+        }
+      };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          let end;
+          while ((end = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            const data = frame
+              .split("\n")
+              .filter((line) => line.startsWith("data: "))
+              .map((line) => line.slice(6))
+              .join("\n");
+            if (data) receive(JSON.parse(data));
+          }
+          if (done) break;
+        }
+        if (!completed)
+          throw new Error(
+            "The reply was interrupted. Review your cart before retrying.",
+          );
+      } finally {
+        reader.releaseLock();
+      }
       await refresh();
     });
     setBusy(false);
@@ -753,7 +880,11 @@ function App() {
                     </div>
                     <span className="ai-label">POWERED BY GEMINI</span>
                   </div>
-                  <div className="conversation" aria-live="polite">
+                  <div
+                    className="conversation"
+                    aria-live="polite"
+                    ref={conversationRef}
+                  >
                     {!messages.length ? (
                       <div className="chat-welcome">
                         <span className="welcome-spark">✧</span>
@@ -804,7 +935,47 @@ function App() {
                           <span className="message-avatar">
                             {m.role === "user" ? "You" : <Sparkles size={17} />}
                           </span>
-                          <div>{m.text}</div>
+                          <div>
+                            {m.actions?.length > 0 && (
+                              <div
+                                className="tool-trace"
+                                aria-label="Tool calls"
+                              >
+                                {m.actions.map((a: any) => (
+                                  <details key={a.id || a.tool}>
+                                    <summary>
+                                      <span>
+                                        {a.running ? "◌" : a.error ? "!" : "✓"}
+                                      </span>{" "}
+                                      {a.tool.replaceAll("_", " ")}{" "}
+                                      <small>
+                                        {a.running
+                                          ? "Running…"
+                                          : a.error
+                                            ? "Failed"
+                                            : `${a.latency_ms || 0} ms`}
+                                      </small>
+                                    </summary>
+                                    <pre>
+                                      {JSON.stringify(a.args || {}, null, 2)}
+                                    </pre>
+                                    <p>
+                                      {a.error ||
+                                        (a.result?.restaurants
+                                          ? `${a.result.restaurants.length} matching restaurants`
+                                          : a.result?.dishes
+                                            ? `${a.result.dishes.length} menu items`
+                                            : a.result?.total !== undefined
+                                              ? `Cart total ${money(a.result.total)}`
+                                              : a.result?.status ||
+                                                "Preferences saved")}
+                                    </p>
+                                  </details>
+                                ))}
+                              </div>
+                            )}
+                            {m.text}
+                          </div>
                         </div>
                       ))
                     )}
@@ -814,6 +985,41 @@ function App() {
                       </div>
                     )}
                   </div>
+                  {preview && (
+                    <div className="chat-preview">
+                      <div className="row">
+                        <h3>Review before ordering</h3>
+                        <strong>{money(preview.total)}</strong>
+                      </div>
+                      <p>
+                        {preview.items
+                          .map((d: any) => `${d.quantity} × ${d.name}`)
+                          .join(" · ")}
+                      </p>
+                      <p>
+                        {preview.eta_minutes
+                          ? `Estimated ${preview.eta_minutes} minutes`
+                          : "Delivery address required"}{" "}
+                        · Valid until{" "}
+                        {new Date(preview.expires_at).toLocaleTimeString()}
+                      </p>
+                      <button
+                        className="primary full"
+                        disabled={busy || preview.address_required}
+                        onClick={() => send("yes")}
+                      >
+                        {preview.confirmation_stage === "ADDITIONAL"
+                          ? "Confirm again: order above ₹2,000"
+                          : "Yes, confirm this order"}
+                        <Check size={16} />
+                      </button>
+                      <small>
+                        {preview.requires_additional_confirmation
+                          ? "Above ₹2,000 requires two separate confirmations."
+                          : "You can also type “yes” in the chat."}
+                      </small>
+                    </div>
+                  )}
                   <div className="chat-input-area">
                     <form
                       className="chat-input"
@@ -888,6 +1094,63 @@ function App() {
                 <span className="muted">
                   {restaurants.length} places to love
                 </span>
+              </div>
+              <div className="discovery-filters">
+                <label>
+                  Cuisine
+                  <select
+                    value={cuisine}
+                    onChange={(e) => setCuisine(e.target.value)}
+                  >
+                    <option value="">All cuisines</option>
+                    {[
+                      "South Indian",
+                      "North Indian",
+                      "Chinese",
+                      "Biryani",
+                      "Street Food",
+                      "Desserts",
+                      "Italian",
+                    ].map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Minimum rating
+                  <select
+                    value={rating}
+                    onChange={(e) => setRating(e.target.value)}
+                  >
+                    <option value="">Any rating</option>
+                    <option value="4">4.0+</option>
+                    <option value="4.5">4.5+</option>
+                  </select>
+                </label>
+                <label>
+                  Maximum dish price (₹)
+                  <input
+                    aria-label="Maximum dish price"
+                    type="number"
+                    min="1"
+                    value={maxPrice}
+                    onChange={(e) => setMaxPrice(e.target.value)}
+                    placeholder="Any price"
+                  />
+                </label>
+                <label>
+                  Arrives within (minutes)
+                  <input
+                    aria-label="Maximum delivery minutes"
+                    type="number"
+                    min="1"
+                    value={maxEta}
+                    onChange={(e) => setMaxEta(e.target.value)}
+                    placeholder={
+                      profile.address ? "Any time" : "Set an address first"
+                    }
+                  />
+                </label>
               </div>
               {restaurantCards()}
               {!restaurants.length && (
@@ -1102,21 +1365,23 @@ function App() {
                     </div>
                     <div className="tracking-steps">
                       {[
-                        "confirmed",
-                        "preparing",
-                        "out_for_delivery",
-                        "delivered",
+                        "PLACED",
+                        "ACCEPTED",
+                        "PREPARING",
+                        "OUT_FOR_DELIVERY",
+                        "DELIVERED",
                       ].map((s, i) => (
                         <div
                           key={s}
                           className={
-                            o.status !== "cancelled" &&
+                            o.status !== "CANCELLED" &&
                             i <=
                               [
-                                "confirmed",
-                                "preparing",
-                                "out_for_delivery",
-                                "delivered",
+                                "PLACED",
+                                "ACCEPTED",
+                                "PREPARING",
+                                "OUT_FOR_DELIVERY",
+                                "DELIVERED",
                               ].indexOf(o.status)
                               ? "done"
                               : ""
@@ -1141,7 +1406,9 @@ function App() {
                         Demo tracking advances with time; no live courier
                         connection.
                       </small>
-                      {["confirmed", "preparing"].includes(o.status) && (
+                      {["PLACED", "ACCEPTED", "PREPARING"].includes(
+                        o.status,
+                      ) && (
                         <button
                           className="cancel-button"
                           onClick={() =>
@@ -1200,7 +1467,7 @@ function App() {
               <label>
                 Diet
                 <select name="diet" defaultValue={profile.diet}>
-                  {["nonveg", "veg", "egg", "jain", "vegan"].map((d) => (
+                  {["nonveg", "veg", "eggetarian", "jain", "vegan"].map((d) => (
                     <option key={d}>{d}</option>
                   ))}
                 </select>

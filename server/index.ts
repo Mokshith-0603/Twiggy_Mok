@@ -19,8 +19,9 @@ import {
   cart,
   fail,
   ToolName,
+  tickOrders,
 } from "./core.js";
-import { chat } from "./ai.js";
+import { chat, pendingPreview } from "./ai.js";
 
 const app = express();
 app.use(
@@ -163,13 +164,23 @@ app.get("/api/orders", (_req, res) =>
   ),
 );
 app.get("/api/chat", (_req, res) =>
-  res.json(
-    db
+  res.json({
+    messages: db
       .prepare(
         "SELECT role,text FROM messages WHERE user_id=? ORDER BY id LIMIT 200",
       )
       .all(res.locals.uid),
-  ),
+    turns: (
+      db
+        .prepare(
+          "SELECT data FROM chat_turns WHERE user_id=? ORDER BY created DESC LIMIT 20",
+        )
+        .all(res.locals.uid) as any[]
+    )
+      .reverse()
+      .map((t) => JSON.parse(t.data)),
+    preview: pendingPreview(res.locals.uid),
+  }),
 );
 app.post(
   "/api/chat",
@@ -182,7 +193,38 @@ app.post(
     const { message } = z
       .object({ message: z.string().trim().min(1).max(2000) })
       .parse(req.body);
-    res.json(await chat(res.locals.uid, message));
+    const token = (req.headers.authorization || "").replace(/^Bearer /i, "");
+    if (req.headers.accept?.includes("text/event-stream")) {
+      res
+        .status(200)
+        .set({
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+      res.flushHeaders();
+      const controller = new AbortController();
+      res.on("close", () => controller.abort());
+      const emit = (event: any) => {
+        if (!res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+      const heartbeat = setInterval(() => {
+        if (!res.destroyed) res.write(": heartbeat\n\n");
+      }, 10000);
+      try {
+        await chat(res.locals.uid, message, {
+          token,
+          emit,
+          signal: controller.signal,
+        });
+      } catch (e: any) {
+        emit({ type: "error", message: e.message });
+      } finally {
+        clearInterval(heartbeat);
+        res.end();
+      }
+    } else res.json(await chat(res.locals.uid, message, { token }));
   },
 );
 app.use("/api", (_req, res) => res.status(404).json({ error: "Not found" }));
@@ -216,3 +258,6 @@ app.use(
 app.listen(Number(process.env.PORT || 3001), "127.0.0.1", () =>
   console.log("Twiggy API on http://localhost:" + (process.env.PORT || 3001)),
 );
+const simulator = setInterval(tickOrders, 5000);
+simulator.unref();
+tickOrders();

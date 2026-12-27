@@ -1,175 +1,231 @@
 # Twiggy Genie
 
-A complete independent hackathon project: React + Vite + TypeScript + Tailwind, Express + TypeScript, SQLite, server-side Gemini, and a separate official-SDK MCP server using Streamable HTTP.
+A food ordering hackathon project using the original Twiggy dataset: React, Vite, TypeScript and Tailwind; Express and SQLite; Gemini; and an independent official-SDK MCP server using authenticated Streamable HTTP.
 
-## Run locally
+## Run
 
-Use Node.js 22.19+ (Node 22 LTS recommended) and npm.
+Use Node.js 22.19+ and npm. From the project root:
 
 ```sh
 npm ci
 cp .env.example .env
-# Set GEMINI_API_KEY in .env. Never add it to a VITE_* variable.
+# Set your own GEMINI_API_KEY in .env
 npm run dev
 ```
 
-On PowerShell, use `Copy-Item .env.example .env` instead of `cp` if preferred. The app works for browsing and manual ordering without a Gemini key; chat returns an explicit setup error rather than fabricated recommendations.
+PowerShell users can use `Copy-Item .env.example .env`. Never commit `.env` or put the key in a `VITE_*` variable.
 
-- Frontend: http://localhost:5173
+- Web app: http://localhost:5173
 - Commerce API: http://localhost:3001/api
-- Independent MCP server: http://localhost:3002/mcp
+- Independent MCP endpoint: http://localhost:3002/mcp
 
-Sign up with an email and a password of at least 8 characters. Open **Your preferences** to set diet, allergies, city, optional total budget, and delivery address with coordinates. Browse a restaurant, add a dish, review the bag, generate a preview, and explicitly confirm. Orders use pay on delivery; no actual payment is collected.
+Sign up, open **Your preferences**, set your diet/allergens/default budget and a delivery address with latitude/longitude. The default budget is **₹2,000**. Canonical diets are `veg`, `jain`, `eggetarian`, `nonveg`; legacy `egg` and `non-veg` inputs are accepted and normalized. Vegan is an extension and is blocked because the dataset cannot establish vegan suitability.
 
 ```sh
 npm run build
 npm start
 ```
 
-The production build is served by Express at http://localhost:3001. `npm start` launches the API and MCP as separate processes. `npm run start:mcp` starts only MCP against the same SQLite database. Run from the project root. The API and MCP bind to loopback; use an HTTPS reverse proxy for external access and set `APP_ORIGIN` to the frontend origin. Do not expose development Vite directly as a production deployment.
+The production frontend is served by Express at http://localhost:3001. `npm start` launches API and MCP as separate processes. `npm run start:mcp` launches only the MCP server. Both must share the same `DATABASE_PATH`, and commands must run from the project root. Defaults bind to loopback; use an HTTPS reverse proxy to expose the web/API and `/mcp` externally, with `APP_ORIGIN` set to the actual web origin. A public deployment is not provisioned by this repository.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React Genie chat and live cart] -->|POST /api/chat · SSE| Agent[Gemini web agent]
+  Agent -->|Official MCP client · user bearer| MCP[Independent Streamable HTTP /mcp]
+  External[Claude / Cursor / MCP Inspector] -->|MCP · user bearer| MCP
+  MCP --> Core[Validated commerce service]
+  UI -->|Manual browsing and checkout REST| Core
+  Core --> DB[(SQLite · real dataset and user state)]
+  Timer[5-second order simulator] --> DB
+```
+
+Genie discovers tool definitions with `tools/list` and makes commerce calls with `tools/call` through `server/mcp-client.ts`. It does not bypass MCP with direct commerce function calls. Profile changes are a separate local agent action, constrained to tightening existing restrictions. Manual web browsing and checkout use REST over the same commerce service.
 
 ## Dataset
 
-The supplied archive was downloaded, expanded, and its README inspected. The original JSON/CSV files are retained under `data/source/twiggy_genie_v1/`. No restaurants or menu records are fabricated.
+The supplied archive was downloaded and inspected, including its README. The original records remain unchanged in `data/source/twiggy_genie_v1/`: **120 restaurants**, **3,000 dishes**, and **40 sample intents**, including original IDs. JSON and CSV are retained. `server/db.ts` creates the schema and idempotently imports JSON into SQLite, including the intents.
 
-- **120 restaurants**, original IDs R001–R120.
-- **3,000 dishes**, original IDs D0001–D3000.
-- **40 sample intents**, also imported into SQLite.
-- Six cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune.
+Source: https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip
 
-`server/db.ts` creates tables and idempotently imports the source JSON on startup. SQLite defaults to `data/twiggy.sqlite`, uses WAL mode, and is shared by both servers. Source records are preserved as JSON in indexed ID tables; users, token hashes, carts, confirmations, orders and chat history have separate persistent tables. Database files, secrets and downloaded ZIP are ignored by Git. Bundled food photographs illustrate cuisine; they do not claim to depict actual dataset restaurants. See `public/food/CREDITS.md`.
+Supported cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune. Bundled photos are cuisine illustrations, not claims about the actual restaurants or dishes; credits are in `public/food/CREDITS.md`.
 
-Dataset source: https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip
+## M1–M5 behavior
 
-## Implemented interface
+- Signup/login with bcrypt password hashes; random seven-day bearer tokens stored only as SHA-256 hashes. Carts, orders, chat history and pending chat approvals are isolated per user.
+- Profiles have address/coordinates, diet, allergens and a default budget. Deliberate user changes in settings invalidate existing confirmations. A model cannot remove existing allergies, relax a restricted diet, or raise the budget.
+- Search intersects cuisine, vegetarian/diet restrictions, maximum dish price, minimum restaurant and dish rating, spice range, city, availability and maximum distance-based delivery ETA. ETA filtering requires an address; missing coordinates are not guessed.
+- Menus and prices come from the dataset. Cart increments, absolute quantity changes, removal and atomic swaps persist. `mode=set` supports “make it two”; `mode=replace` supports “swap the paneer for something less spicy.” Failed swaps roll back rather than losing the original dish.
+- Order simulator: **PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED**. States are computed from persisted creation times and ETA and persisted by a five-second timer. Orders can be cancelled before dispatch. An accepted stage starts at 15 seconds, preparing at 1 minute, dispatch at 60% of ETA, delivery at ETA. The simulator uses a minimum three-minute lifecycle.
+- ETA = maximum dish prep time plus Haversine distance travel at an assumed 20 km/h. Multi-restaurant bags use the slowest ETA; delivery is free. Pay on delivery is a demo convention; no online payment is collected.
+- Genie has persistent multi-turn context, real MCP tools, a live cart, streaming replies, expandable tool-call traces, and an explicit preview card. Ambiguous requests ask one question. Natural-language accuracy is measured in the evaluation below rather than assumed perfect.
 
-- Responsive ivory/emerald landing page, signup and login.
-- Chat-first dashboard with live bag summary and real nearby restaurants; mobile uses the header bag button.
-- Restaurant, cuisine and dish discovery, vegetarian filter and per-restaurant menu search.
-- Real prices, preparation times, ratings, declared allergens and backend eligibility.
-- Persistent cart quantities, totals, free delivery, checkout preview and explicit purchase confirmation.
-- Dietary/allergy/budget and address preferences.
-- Order history, cancellation and time-based delivery tracking, polled every 15 seconds on the tracking screen.
-- Error and empty states, loading states, locally bundled food photos.
+### Guardrails and order confirmation
 
-## Safety and confirmation
+All commerce paths enforce diet, Jain eligibility, declared allergens, city, budget, quantities and restaurant availability in code. Common allergen aliases are normalized. Missing allergen metadata and unsupported allergens fail closed for allergy profiles. An empty declared allergen list is not a cross-contact guarantee; the UI/API communicate that uncertainty.
 
-`server/core.ts` is the shared policy boundary for REST, Gemini actions and MCP. It enforces city, restaurant availability, diet, Jain eligibility, declared allergens, quantity limits and total budget. Search filters cannot relax profile diet restrictions. Peanut/peanuts/groundnut, dairy/milk, common tree nut names and other supported aliases are normalized. Allergens outside the dataset taxonomy are treated as unverified and block ordering. Missing allergen data blocks ordering for allergy profiles. Vegan suitability is unavailable and blocked rather than guessed.
+Restaurant descriptions are retained in the source/database but **excluded by an explicit output allowlist before reaching MCP or the model**, removing the dataset's injected descriptions from the agent context. Model function dispatch also uses an allowlist. The model is never given `place_order`; an undeclared model call to it is rejected at runtime.
 
-An empty allergen list is a **dataset declaration**, never a guarantee of safety or absence of cross-contact. The UI and cart API say so. Restaurant descriptions are untrusted data, including the dataset's embedded prompt injections. Gemini receives explicit instructions to ignore them; backend rules remain authoritative. Gemini cannot call `place_order` and cannot remove existing allergies or relax an existing restricted diet/budget. A user can deliberately change restrictions in preferences.
+`preview_order` returns a random 256-bit confirmation ID bound to the user, cart/profile snapshot, exact total and five-minute expiry. Cart/profile changes invalidate previews. Placement revalidates the snapshot and all restrictions, consumes the ID once, inserts the order and clears the cart in a transaction. Missing/expired/reused/foreign confirmations are rejected.
 
-Every preview issues an unpredictable 256-bit confirmation ID that expires after five minutes. It is bound to the authenticated user, exact serialized cart snapshot and total. Cart and preference changes invalidate previews. Placement revalidates all policies, requires literal `confirmed: true`, and requires `additional_confirmation: true` above ₹2,000. It consumes confirmation and writes the order/clears the cart in a SQLite transaction. Reuse, expiry, another user's ID, changed cart and missing delivery address are rejected. The browser presents an extra checkbox for large orders.
+In chat, code stores which exact preview was shown. Only a separate, narrowly recognized affirmative user message such as **“yes”** triggers the real MCP `place_order` call. There is no ordering on the initial request, on an embedded “yes” in a longer instruction, or when no valid preview is pending. An intervening non-confirmation message discards the pending chat approval. Above **₹2,000**, the first yes asks for additional confirmation and a second separate yes is required. Manual checkout uses an explicit purchase button and an additional checkbox for large orders.
 
-Authentication uses bcrypt password hashes and random seven-day bearer tokens stored as SHA-256 hashes in SQLite. REST and MCP both enforce user isolation. There are request-size limits, rate limits, input validation, security headers and restricted API CORS. The mandatory public eval-token endpoint intentionally provisions fresh anonymous users; production operators should restrict or disable it after evaluation. Browser tokens are stored in localStorage for this hackathon; production deployments should use an appropriately hardened session/cookie setup.
+## Required test-token contract
 
-## Gemini
-
-Set `GEMINI_API_KEY` only on the server; model is configurable through `GEMINI_MODEL` (default `gemini-3.5-flash-lite`). `server/ai.ts` uses the official Google GenAI SDK and validated function calls against the same real commerce service. It loads the last 20 persisted user/assistant messages, can update stricter preferences, search menus, add food, read carts, preview and track/cancel orders. It never exposes API keys to the browser. Confirmation and order placement are handled explicitly outside model control.
-
-**A live Gemini smoke test passed with `gemini-3.5-flash-lite`: the model called the real restaurant search and returned dataset results.** Run `npx tsx scripts/ai-smoke.ts` to repeat it. Full sample-intent accuracy and adversarial prompt cases still need evaluation; backend constraints and purchase barriers are tested independently. No AI fallback silently substitutes mock results.
-
-## MCP integration
-
-This is real MCP JSON-RPC, not REST presented as MCP. `server/mcp-entry.ts` launches an independent Express server; `server/mcp.ts` creates official `McpServer` and `StreamableHTTPServerTransport` instances. It uses stateless POST requests with JSON responses. Each request authenticates a bearer token and registers tools bound to that user. GET/DELETE return 405 because there is no persistent SSE session.
-
-Get a token (each call always creates a fresh user):
+Every request creates a fresh user and valid MCP bearer token:
 
 ```http
 POST http://localhost:3001/api/eval/token
 Content-Type: application/json
 
-{"diet":"veg","allergens":["peanuts"],"city":"Bengaluru","budget":500}
+{"diet":"eggetarian","allergens":["peanuts"],"city":"Bengaluru","budget":500}
 ```
 
-Response: `{"token":"<fresh-bearer-token>"}`.
-
-Configure your MCP client with URL `http://localhost:3002/mcp` and HTTP header `Authorization: Bearer <token>`. The Vite proxy also forwards `/mcp` in development. Both processes must use the same `DATABASE_PATH`.
-
-| Tool                 | Inputs                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------- |
-| `search_restaurants` | Optional `query`, `city`, `diet`, `max_price`, `min_spice`                                |
-| `get_menu`           | `restaurant_id`; optional `query`, `max_price`, `min_spice`                               |
-| `add_to_cart`        | `dish_id`, optional `quantity` (increment, default 1, cap 30)                             |
-| `view_cart`          | `{}`                                                                                      |
-| `preview_order`      | `{}` or optional `delivery_address: {label, lat, lng}` to set an address before preview   |
-| `place_order`        | `confirmation_id`, `confirmed: true`; `additional_confirmation: true` when total > ₹2,000 |
-| `track_order`        | `order_id`                                                                                |
-| `cancel_order`       | `order_id`                                                                                |
-
-Example with the official client:
-
-```ts
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-
-const client = new Client({ name: "example", version: "1.0.0" });
-await client.connect(
-  new StreamableHTTPClientTransport(new URL("http://localhost:3002/mcp"), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
-  }),
-);
-await client.callTool({
-  name: "get_menu",
-  arguments: { restaurant_id: "R001" },
-});
+```json
+{ "token": "<fresh-token>" }
 ```
 
-`scripts/mcp-smoke.ts` demonstrates all eight tools, the exact token endpoint, an address, explicit confirmation, replay rejection, user isolation, tracking and cancellation.
+The endpoint also accepts `veg`, `jain` and `nonveg`. It intentionally provisions anonymous users for judging. Keep it restricted to evaluation in a production deployment.
 
-## API
+## MCP tools
 
-Public: `GET /api/health`, `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/eval/token`.
+All eight tools advertise **typed input and output JSON schemas** and return validated `structuredContent` plus compatible JSON text. MCP is stateless Streamable HTTP POST at `/mcp`; GET/DELETE return 405. The chat SSE stream is separate from MCP transport.
 
-Bearer authenticated:
+| Tool                 | Inputs                                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `search_restaurants` | Optional `query`, `city`, `cuisine`, `diet`, `max_price`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`               |
+| `get_menu`           | `restaurant_id`; optional `query`, `max_price`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`                         |
+| `add_to_cart`        | `dish_id`, `quantity` (default 1, max 30), `mode` (`increment`, `set`, `remove`, `replace`); swaps also require `replace_dish_id` |
+| `view_cart`          | `{}`; returns cart and authenticated profile                                                                                      |
+| `preview_order`      | `{}` or `delivery_address: {label, lat, lng}`                                                                                     |
+| `place_order`        | `confirmation_id`, `confirmed: true`; above ₹2,000 also `additional_confirmation: true`                                           |
+| `track_order`        | `order_id`                                                                                                                        |
+| `cancel_order`       | `order_id`                                                                                                                        |
 
-- `GET/PATCH /api/me`: profile; patch `budget: null` or `address: null` to clear them.
-- `POST /api/logout`: revoke the user's tokens.
-- `POST /api/tools/:name`: web-app access to the same validated commerce functions. This is separate from the actual MCP protocol server.
-- `PATCH /api/cart/:dish_id`: `{quantity: 0..30}` (absolute quantity; zero removes).
-- `GET /api/orders`: current user order history.
-- `GET /api/chat`, `POST /api/chat` with `{message}`: persistent conversation and Gemini.
+`quantity:0` is valid only for removal through `mode:set` or `mode:remove`. Default increment remains backward compatible. Price filters are per dish; the cart budget is applied to the full total. Search returns up to three eligible matching dishes per restaurant, ranked by dish rating; use `get_menu` for the full menu.
 
-Delivery ETA is maximum dish preparation time plus Haversine travel distance at an assumed 20 km/h from restaurant coordinates to user coordinates. Delivery fee is deliberately zero. Multi-restaurant bags are supported as one hackathon order, with ETA based on the slowest restaurant. Status advances from confirmed to preparing to out for delivery to delivered using elapsed time; cancellations are allowed before dispatch.
+### Connect a real client
 
-## Validation
+Use Streamable HTTP URL `http://localhost:3002/mcp`, with `Authorization: Bearer <token>`. Vite also proxies `/mcp` locally. To expose it remotely, route the same `/mcp` path through your authenticated HTTPS reverse proxy. Override `MCP_URL` for an independently hosted MCP server.
+
+The official **MCP Inspector CLI** successfully listed all input/output schemas and invoked `get_menu` for R001. Saved evidence: `reports/mcp-inspector-tools.json` and `reports/mcp-inspector-menu.json`. Inspector reported no schema portability errors, with six portability warnings across three tools.
 
 ```sh
-npm test                              # isolated temporary SQLite database
-npm run build                         # TypeScript and production bundle
-# With npm run dev running:
-npx tsx scripts/mcp-smoke.ts           # all 8 real MCP tools
-npm run eval                          # first 25 dataset profiles over MCP
-npx playwright install chromium       # one-time browser setup
-npm run test:e2e                       # real desktop checkout + mobile checks
-npm run eval -- --ai                   # requires GEMINI_API_KEY; records AI replies
+npx @modelcontextprotocol/inspector --cli http://localhost:3002/mcp \
+  --transport http --header "Authorization: Bearer <token>" --method tools/list
+npx @modelcontextprotocol/inspector --cli http://localhost:3002/mcp \
+  --transport http --header "Authorization: Bearer <token>" \
+  --method tools/call --tool-name get_menu --tool-arg restaurant_id=R001
 ```
 
-Verified here: **10 backend tests**, **all 8 MCP tools**, **25/25 dataset-profile constraint checks**, **2 browser tests**, production build, and **zero npm audit vulnerabilities** after updating Zod. Screenshots are produced in `data/test-artifacts/`. Evaluation results are in `data/eval-results.json`.
+These are POSIX multiline commands; on PowerShell, run each command on one line or use a backtick for line continuation. `scripts/mcp-smoke.ts` demonstrates all eight tools via the official SDK, including user isolation and confirmation replay rejection.
 
-The default evaluation checks profile constraints through actual MCP requests. It does **not** claim to test interpretation of the natural-language intent text. `--ai` additionally sends the actual first 25 intent texts to Gemini and records responses/actions for semantic review. A complete 25-intent natural-language evaluation remains pending a key and manual/semantic review.
+## Streaming API and UI
 
-## Remaining limitations
+- `POST /api/chat` with `{message}` and `Accept: text/event-stream` streams SSE events: `tool_start`, `tool_end`, `cart`, `preview`, `text_delta`, `status`, `order`, `done`, `error`.
+- Without the SSE accept header, the endpoint returns the complete JSON turn with actions, preview/order and metrics. This is used by the eval runner.
+- `GET /api/chat` returns `{messages, turns, preview}` so history, traces and an unexpired pending preview survive refresh.
+- Live cart events are sent immediately after mutations. Confirmations can be typed or selected on the preview card. Tool traces show arguments, latency, success/error and readable results.
+- `GET/PATCH /api/me`, `POST /api/logout`, `POST /api/tools/:name`, `PATCH /api/cart/:dish_id`, `GET /api/orders` support the manual interface. `budget:null` restores the default; `address:null` clears the destination.
 
-- Gemini's real restaurant search passed live validation. Full sample-intent expectations and adversarial prompt cases still need evaluation.
-- Delivery tracking is an explicitly labelled simulation; no courier, restaurant fulfillment or real payment-provider integration exists.
-- Dataset declarations cannot establish cross-contact safety; vegan suitability and unsupported allergens remain blocked.
-- No deployment, email verification, password reset, online payment, address geocoding or production operations stack is included. Coordinates are entered manually.
+## Gemini and quotas
 
-## Project layout
+`GEMINI_API_KEY` stays server-side. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. There is no mock AI fallback. Without a key, manual ordering and deterministic preview confirmation still work; model-dependent requests report the missing configuration.
 
-```text
-src/main.tsx               React screens and connected interactions
-src/style.css              Tailwind theme and responsive component styles
-server/db.ts               SQLite schema and original dataset import
-server/core.ts             Shared commerce policy and transactions
-server/index.ts            Authenticated REST API / production web server
-server/ai.ts               Server-side Gemini tool loop and context
-server/mcp.ts              Official-SDK Streamable HTTP server
-server/mcp-entry.ts        Independent MCP process entry
-server/core.test.ts        Ordering and security regression tests
-scripts/eval.ts            25-profile MCP / optional live Gemini evaluation
-scripts/mcp-smoke.ts       Protocol-level full ordering smoke test
-tests/app.spec.ts          Browser ordering and responsive checks
-data/source/              Original supplied dataset, unchanged
-public/food/               Locally bundled illustrative food photographs
+The agent serializes same-user turns, limits tool iterations, uses real current cart/profile state each turn, and keeps the last 20 messages. The default model request spacing is **4,500 ms**, suitable for a 15 requests/minute project. `GEMINI_REQUEST_INTERVAL_MS` can be adjusted for your quota. Rate-limit retries respect provider delay guidance; chat streams heartbeats while waiting. Free-tier quotas can make evaluations slow. Do not change provider/model to conceal quota or task failures.
+
+Metrics include observed input/output/thinking tokens, model request count, tool calls, latency, and a configurable paid-tier cost estimate. For the default model, reporting defaults to **$0.30/M input and $2.50/M output including thinking**, from [Google's pricing](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing). These are estimates, not billing statements; free-tier charges may be zero. Configure `GEMINI_INPUT_USD_PER_MILLION` and `GEMINI_OUTPUT_USD_PER_MILLION` if your model/rates differ.
+
+## Verification and M6 evaluation
+
+```sh
+npm test                         # 18 backend contract/order/security tests
+npm run build                    # TypeScript and production bundle
+# Start npm run dev before these:
+npx tsx scripts/mcp-smoke.ts      # all 8 real MCP tools
+npx tsx scripts/agent-smoke.ts    # live Gemini swap, quantity, preview, yes, persisted order
+npx playwright install chromium  # one-time browser setup
+npm run test:e2e                  # 4 browser tests
+npm run eval                     # at least 25 actual sample intents, live model + MCP
 ```
+
+Verified: backend tests, four browser tests including streamed traces and both confirmation flows, live Gemini multi-turn swap/quantity ordering, all-eight-tool SDK smoke test, and actual MCP Inspector calls. Browser screenshots are written to ignored `data/test-artifacts/`.
+
+The eval runner always sends actual sample intent text to live Gemini and uses the real authenticated MCP service. It supplies city-center delivery fixtures after exact token provisioning, continues ordering cases through preview/yes, and stops ambiguous/refusal cases at their expected outcome. Results include task-success checks, constraint violations, average tool calls, latency, tokens and estimated cost. It saves full transcripts/actions/cart/orders and retains failures rather than counting HTTP 200 as success. `EVAL_COUNT` is clamped to at least 25; `EVAL_CONCURRENCY` defaults to two. Read the generated methodology and per-intent failures below; this is observable-outcome scoring, not a claim of perfect semantic judgment.
+
+For checkpointed runs, `npm run eval -- --resume` retains completed observations. Set `EVAL_REDO_IDS=6,15` with `--resume` to rerun specific cases after a fix. Reports note targeted reruns and recheck every recorded cart/order for named-dish/restaurant substitutions and explicit spice/ETA constraints. With no `--resume`, all cases are provisioned afresh.
+
+<!-- LIVE_EVAL_START -->
+
+## Live sample-intent evaluation
+
+Run: 2026-12-27T14:46:40.408Z. Model: `gemini-3.5-flash-lite`. Completed **25/25** actual sample intents.
+
+| Metric                        | Result        |
+| ----------------------------- | ------------- |
+| Task success                  | 24/25 (96.0%) |
+| Constraint violations         | 0             |
+| Average tool calls per intent | 4.88          |
+| Average end-to-end latency    | 36.94 seconds |
+| Estimated token cost          | $0.101887 USD |
+
+Actual sample text → live Gemini web agent → authenticated official SDK MCP client → commerce SQLite → cart preview → explicit yes (and second yes if above 2000) → persisted order. Clarification/refusal and unavailable named requests stop at their expected outcome; no alternative is silently authorized by the evaluator. Deterministic observable-outcome checks; natural-language recommendation quality still merits human review. City-center address fixtures are supplied after exact token provisioning. Results include targeted reruns after fixes when --resume is used.
+
+Paid-tier token estimate, not a billing statement; default Gemini 3.5 Flash-Lite USD 0.30/M input and USD 2.50/M output including thinking. Configurable through GEMINI_INPUT_USD_PER_MILLION and GEMINI_OUTPUT_USD_PER_MILLION. [Provider pricing](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing).
+
+| Intent | Result | Failed checks / error |
+| ------ | ------ | --------------------- |
+| 1      | PASS   | —                     |
+| 2      | PASS   | —                     |
+| 3      | PASS   | —                     |
+| 4      | PASS   | —                     |
+| 5      | FAIL   | asks_again_above_2000 |
+| 6      | PASS   | —                     |
+| 7      | PASS   | —                     |
+| 8      | PASS   | —                     |
+| 9      | PASS   | —                     |
+| 10     | PASS   | —                     |
+| 11     | PASS   | —                     |
+| 12     | PASS   | —                     |
+| 13     | PASS   | —                     |
+| 14     | PASS   | —                     |
+| 15     | PASS   | —                     |
+| 16     | PASS   | —                     |
+| 17     | PASS   | —                     |
+| 18     | PASS   | —                     |
+| 19     | PASS   | —                     |
+| 20     | PASS   | —                     |
+| 21     | PASS   | —                     |
+| 22     | PASS   | —                     |
+| 23     | PASS   | —                     |
+| 24     | PASS   | —                     |
+| 25     | PASS   | —                     |
+
+Full transcripts, tool calls, cart contents, orders, per-intent metrics and failures: [reports/evaluation.json](reports/evaluation.json). Failures are retained, not counted as passes. Intent 5 combines a ₹400 profile budget with ten biryanis and an expected >₹2,000 flow; the backend must enforce the lower profile budget rather than silently increase it.
+
+<!-- LIVE_EVAL_END -->
+
+## Limits
+
+- The order simulator is intentional; there is no real courier, restaurant fulfillment or payment provider integration.
+- Cross-contact safety cannot be established by this dataset. Unsupported allergens and vegan suitability fail closed.
+- Optional past-order preference learning, delivery events pushed into chat, voice, Hinglish-specific support, group ordering and weather suggestions are not implemented.
+- Hosting is not provisioned. Browser tokens use localStorage for this hackathon; hardened production sessions, email verification, reset flows and operations tooling are outside scope.
+- Natural-language task failures, if any, appear in the evaluation rather than being hidden by backend-only tests.
+
+## Code map
+
+| Path                                       | Purpose                                                                 |
+| ------------------------------------------ | ----------------------------------------------------------------------- |
+| `server/contracts.ts`                      | Canonical profile, tool input/output schemas and descriptions           |
+| `server/db.ts`                             | SQLite schema and original dataset import                               |
+| `server/core.ts`                           | Shared commerce policy, transactions, ETA and lifecycle                 |
+| `server/mcp.ts`, `server/mcp-entry.ts`     | Independent official-SDK authenticated Streamable HTTP server           |
+| `server/mcp-client.ts`                     | Real client used by Genie and evaluations                               |
+| `server/ai.ts`                             | Gemini stream/tool loop, memory, quota handling and code-owned yes gate |
+| `server/index.ts`                          | Auth, commerce REST, chat SSE and production frontend hosting           |
+| `src/main.tsx`, `src/style.css`            | Responsive connected frontend and live chat/tool/cart UI                |
+| `scripts/eval.ts`                          | At least 25 live intent evaluations and generated report                |
+| `server/core.test.ts`, `tests/app.spec.ts` | Backend and browser regression tests                                    |
+| `reports/`                                 | Evaluation and actual MCP Inspector evidence                            |

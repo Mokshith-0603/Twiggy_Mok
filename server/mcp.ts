@@ -1,7 +1,14 @@
 import express from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { authenticate, execute, schemas, ToolName } from "./core.js";
+import {
+  authenticate,
+  execute,
+  schemas,
+  ToolName,
+  outputSchemas,
+} from "./core.js";
+import { descriptions } from "./contracts.js";
 import { rateLimit } from "express-rate-limit";
 export function startMcp() {
   const app = express();
@@ -32,16 +39,21 @@ export function startMcp() {
         server.registerTool(
           name,
           {
-            description: `Twiggy Genie ${name.replaceAll("_", " ")}. Bound to the authenticated user. place_order requires a valid preview confirmation and explicit confirmed=true; above INR 2000 also additional_confirmation=true.`,
+            description: descriptions[name],
             inputSchema: schemas[name].shape,
+            outputSchema: outputSchemas[name].shape,
           },
           async (args: any) => {
             try {
+              const result = outputSchemas[name].parse(
+                execute(uid, name, args),
+              );
               return {
+                structuredContent: result,
                 content: [
                   {
                     type: "text" as const,
-                    text: JSON.stringify(execute(uid, name, args)),
+                    text: JSON.stringify(result),
                   },
                 ],
               };
